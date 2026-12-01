@@ -22,11 +22,18 @@ $exePath = Join-Path $binDir "multiout.exe"
 
 # 1. Build binary if missing or requested
 if ($Build -or !(Test-Path $exePath)) {
-    Write-Host "`n[1/4] Building Multiout for Windows (GUI mode)..." -ForegroundColor Yellow
+    Write-Host "`n[1/4] Building frontend and Multiout for Windows (Wails GUI mode)..." -ForegroundColor Yellow
+    Push-Location (Join-Path $projectRoot "frontend")
+    npm install
+    if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Error "Frontend npm install failed." }
+    npm run build
+    if ($LASTEXITCODE -ne 0) { Pop-Location; Write-Error "Frontend build failed." }
+    Pop-Location
+
     if (!(Test-Path $binDir)) {
         New-Item -ItemType Directory -Path $binDir | Out-Null
     }
-    go build -ldflags="-H=windowsgui -s -w" -o $exePath ./cmd/multiout
+    go build -tags desktop,production -ldflags="-H=windowsgui -s -w" -o $exePath ./cmd/multiout
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Build failed with exit code $LASTEXITCODE."
     }
