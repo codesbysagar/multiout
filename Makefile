@@ -79,6 +79,9 @@ installer: exe
 	elif [ -f "C:/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then \
 		"C:/Program Files (x86)/Inno Setup 6/ISCC.exe" installer/multiout.iss; \
 		echo "Created Inno Setup installer: bin/multiout_setup_x64.exe"; \
+	elif command -v docker >/dev/null 2>&1; then \
+		docker run --rm -v "$$(pwd):/work" amake/innosetup installer/multiout.iss; \
+		echo "Created Inno Setup installer via Docker: bin/multiout_setup_x64.exe"; \
 	else \
 		echo "Inno Setup compiler (iscc) not found in PATH or standard directory."; \
 		echo "Install Inno Setup from https://jrsoftware.org/isinfo.php to compile installer/multiout.iss"; \
