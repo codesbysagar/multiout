@@ -1,4 +1,4 @@
-.PHONY: test vet list tone capture-play sink-play build run install deb exe installer win-install
+.PHONY: test vet list tone capture-play sink-play build frontend run install deb exe installer win-install
 
 VERSION ?= 1.1.0
 DEB_NAME = multiout_$(VERSION)_amd64
@@ -9,12 +9,15 @@ test:
 vet:
 	go vet ./...
 
-build:
-	mkdir -p bin
-	go build -o bin/multiout ./cmd/multiout
+frontend:
+	cd frontend && npm install && npm run build
 
-run:
-	go run ./cmd/multiout
+build: frontend
+	mkdir -p bin
+	go build -tags desktop,production,webkit2_41 -o bin/multiout ./cmd/multiout
+
+run: frontend
+	go run -tags desktop,production,webkit2_41 ./cmd/multiout
 
 install: build
 	install -d $(HOME)/.local/bin
@@ -50,19 +53,19 @@ deb: build
 	@echo "Priority: optional" >> build/deb/$(DEB_NAME)/DEBIAN/control
 	@echo "Architecture: amd64" >> build/deb/$(DEB_NAME)/DEBIAN/control
 	@echo "Maintainer: Sagar <codesbysagar>" >> build/deb/$(DEB_NAME)/DEBIAN/control
-	@echo "Depends: pipewire (>= 0.3), wireplumber" >> build/deb/$(DEB_NAME)/DEBIAN/control
+	@echo "Depends: pipewire (>= 0.3), wireplumber, libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37" >> build/deb/$(DEB_NAME)/DEBIAN/control
 	@echo "Description: Simultaneous Multi-Device Audio Output" >> build/deb/$(DEB_NAME)/DEBIAN/control
 	@echo " Play audio to multiple earphones simultaneously with drift compensation." >> build/deb/$(DEB_NAME)/DEBIAN/control
 	dpkg-deb --build --root-owner-group build/deb/$(DEB_NAME) bin/$(DEB_NAME).deb
 	@echo "Created Debian package: bin/$(DEB_NAME).deb"
 
-exe:
+exe: frontend
 	@if ! command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then \
 		echo "Building with local gcc/go..."; \
-		go build -ldflags="-H=windowsgui -s -w" -o bin/multiout.exe ./cmd/multiout; \
+		go build -tags desktop,production -ldflags="-H=windowsgui -s -w" -o bin/multiout.exe ./cmd/multiout; \
 	else \
 		mkdir -p bin; \
-		CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc go build -ldflags="-H=windowsgui -s -w" -o bin/multiout.exe ./cmd/multiout; \
+		CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc go build -tags desktop,production -ldflags="-H=windowsgui -s -w" -o bin/multiout.exe ./cmd/multiout; \
 	fi
 	@echo "Created Windows executable: bin/multiout.exe"
 
