@@ -3,8 +3,13 @@ package main
 import (
 	"log"
 
-	"fyne.io/fyne/v2/app"
+	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/linux"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
 
+	"multiout/frontend"
 	"multiout/internal/audio"
 	"multiout/internal/config"
 	"multiout/internal/engine"
@@ -33,12 +38,34 @@ func main() {
 		_ = sinkMgr.Restore()
 	}()
 
-	fyneApp := app.NewWithID("com.codesbysagar.multiout")
-	fyneApp.SetIcon(ui.LogoResource)
-	fyneApp.Settings().SetTheme(ui.NewMultioutTheme(ui.ThemeMode(cfg.GetThemeMode())))
-
 	ctrl := ui.NewController(be, eng, sinkMgr, cfg)
+	app := ui.NewApp(ctrl)
 
-	mainWindow := ui.NewMainWindow(fyneApp, ctrl)
-	mainWindow.ShowAndRun()
+	err = wails.Run(&options.App{
+		Title:     "Multiout",
+		Width:     1080,
+		Height:    760,
+		MinWidth:  860,
+		MinHeight: 600,
+		AssetServer: &assetserver.Options{
+			Assets: frontend.Assets,
+		},
+		BackgroundColour: &options.RGBA{R: 11, G: 15, B: 23, A: 255},
+		OnStartup:        app.Startup,
+		OnShutdown:       app.Shutdown,
+		Bind: []interface{}{
+			app,
+		},
+		Linux: &linux.Options{
+			Icon: ui.LogoPNG,
+		},
+		Windows: &windows.Options{
+			WebviewIsTransparent: false,
+			WindowIsTranslucent:  false,
+			Theme:                windows.SystemDefault,
+		},
+	})
+	if err != nil {
+		log.Fatalf("wails run failed: %v", err)
+	}
 }
