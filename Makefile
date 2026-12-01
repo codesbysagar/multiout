@@ -1,7 +1,8 @@
-.PHONY: test vet list tone capture-play sink-play build frontend run install deb exe installer win-install
+.PHONY: test vet list tone capture-play sink-play build frontend run install deb exe installer win-install release-assets
 
-VERSION ?= 1.1.0
-DEB_NAME = multiout_$(VERSION)_amd64
+VERSION ?= 1.2.0
+DEB_NAME = multiout_linux_v$(VERSION)_amd64
+WIN_EXE_NAME = multiout_windows_v$(VERSION)_amd64.exe
 
 test:
 	go test -race ./...
@@ -67,25 +68,30 @@ exe: frontend
 		mkdir -p bin; \
 		CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc go build -tags desktop,production -ldflags="-H=windowsgui -s -w" -o bin/multiout.exe ./cmd/multiout; \
 	fi
-	@echo "Created Windows executable: bin/multiout.exe"
+	cp bin/multiout.exe bin/$(WIN_EXE_NAME)
+	@echo "Created Windows executables: bin/multiout.exe and bin/$(WIN_EXE_NAME)"
 
 installer: exe
 	@if command -v iscc >/dev/null 2>&1; then \
-		iscc installer/multiout.iss; \
-		echo "Created Inno Setup installer: bin/multiout_setup_x64.exe"; \
+		iscc -DMyAppVersion=$(VERSION) installer/multiout.iss; \
+		echo "Created Inno Setup installer: bin/multiout_windows_setup_v$(VERSION)_amd64.exe"; \
 	elif [ -f "$$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" ]; then \
-		"$$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" installer/multiout.iss; \
-		echo "Created Inno Setup installer: bin/multiout_setup_x64.exe"; \
+		"$$LOCALAPPDATA/Programs/Inno Setup 6/ISCC.exe" -DMyAppVersion=$(VERSION) installer/multiout.iss; \
+		echo "Created Inno Setup installer: bin/multiout_windows_setup_v$(VERSION)_amd64.exe"; \
 	elif [ -f "C:/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then \
-		"C:/Program Files (x86)/Inno Setup 6/ISCC.exe" installer/multiout.iss; \
-		echo "Created Inno Setup installer: bin/multiout_setup_x64.exe"; \
+		"C:/Program Files (x86)/Inno Setup 6/ISCC.exe" -DMyAppVersion=$(VERSION) installer/multiout.iss; \
+		echo "Created Inno Setup installer: bin/multiout_windows_setup_v$(VERSION)_amd64.exe"; \
 	elif command -v docker >/dev/null 2>&1; then \
-		docker run --rm -v "$$(pwd):/work" amake/innosetup installer/multiout.iss; \
-		echo "Created Inno Setup installer via Docker: bin/multiout_setup_x64.exe"; \
+		docker run --rm -v "$$(pwd):/work" amake/innosetup -DMyAppVersion=$(VERSION) installer/multiout.iss; \
+		echo "Created Inno Setup installer via Docker: bin/multiout_windows_setup_v$(VERSION)_amd64.exe"; \
 	else \
 		echo "Inno Setup compiler (iscc) not found in PATH or standard directory."; \
 		echo "Install Inno Setup from https://jrsoftware.org/isinfo.php to compile installer/multiout.iss"; \
 	fi
+
+release-assets: deb installer
+	@echo "Built release assets for v$(VERSION):"
+	@ls -lh bin/$(DEB_NAME).deb bin/$(WIN_EXE_NAME) bin/multiout_windows_setup_v$(VERSION)_amd64.exe
 
 win-install: exe
 	powershell -ExecutionPolicy Bypass -File ./scripts/install-windows.ps1

@@ -2,7 +2,9 @@
 ; To compile: iscc installer\multiout.iss
 
 #define MyAppName "Multiout"
-#define MyAppVersion "1.1.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.2.0"
+#endif
 #define MyAppPublisher "codesbysagar"
 #define MyAppURL "https://github.com/codesbysagar/multiout"
 #define MyAppExeName "multiout.exe"
@@ -20,7 +22,7 @@ DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 PrivilegesRequired=admin
 OutputDir=..\bin
-OutputBaseFilename=multiout_setup_x64
+OutputBaseFilename=multiout_windows_setup_v{#MyAppVersion}_amd64
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
