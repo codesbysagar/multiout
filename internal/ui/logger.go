@@ -2,14 +2,8 @@ package ui
 
 import (
 	"fmt"
-	"strings"
 	"sync"
 	"time"
-
-	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/canvas"
-	"fyne.io/fyne/v2/container"
-	"fyne.io/fyne/v2/widget"
 )
 
 // ExecutionLogger manages an in-memory ring buffer of timestamped log messages.
@@ -47,18 +41,8 @@ func (l *ExecutionLogger) Log(format string, args ...any) {
 	copy(listeners, l.listeners)
 	l.mu.Unlock()
 
-	if len(listeners) == 0 {
-		return
-	}
-	dispatch := func() {
-		for _, listener := range listeners {
-			listener(line)
-		}
-	}
-	if fyne.CurrentApp() != nil {
-		fyne.Do(dispatch)
-	} else {
-		dispatch()
+	for _, listener := range listeners {
+		listener(line)
 	}
 }
 
@@ -70,19 +54,12 @@ func (l *ExecutionLogger) Clear() {
 	copy(clearListeners, l.clearListeners)
 	l.mu.Unlock()
 
-	dispatch := func() {
-		for _, fn := range clearListeners {
-			fn()
-		}
-	}
-	if fyne.CurrentApp() != nil {
-		fyne.Do(dispatch)
-	} else {
-		dispatch()
+	for _, fn := range clearListeners {
+		fn()
 	}
 }
 
-// AddListener registers a callback that runs on the UI goroutine for every new log.
+// AddListener registers a callback invoked for every new log line.
 func (l *ExecutionLogger) AddListener(fn func(string)) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -103,71 +80,4 @@ func (l *ExecutionLogger) AllLines() []string {
 	out := make([]string, len(l.lines))
 	copy(out, l.lines)
 	return out
-}
-
-// LogConsole is a UI component rendering the streaming execution log panel.
-type LogConsole struct {
-	container *fyne.Container
-	borderBg  *canvas.Rectangle
-	entry     *widget.Entry
-	vscroll   *container.Scroll
-}
-
-// NewLogConsole creates a terminal-style log box with theme-aware borders.
-func NewLogConsole(logger *ExecutionLogger) *LogConsole {
-	entry := widget.NewMultiLineEntry()
-	entry.TextStyle = fyne.TextStyle{Monospace: true}
-	entry.Wrapping = fyne.TextWrapBreak
-	entry.Disable() // Read-only
-	entry.SetMinRowsVisible(6)
-
-	// Pre-fill existing logs
-	lines := logger.AllLines()
-	if len(lines) > 0 {
-		entry.SetText(strings.Join(lines, "\n") + "\n")
-	}
-
-	vscroll := container.NewVScroll(entry)
-
-	logger.AddListener(func(newLine string) {
-		if entry.Text == "" {
-			entry.SetText(newLine + "\n")
-		} else {
-			entry.SetText(entry.Text + newLine + "\n")
-		}
-		entry.CursorRow = strings.Count(entry.Text, "\n")
-		vscroll.ScrollToBottom()
-	})
-
-	logger.AddClearListener(func() {
-		entry.SetText("")
-	})
-
-	p := GetPalette()
-	borderBg := canvas.NewRectangle(p.WellBg)
-	borderBg.CornerRadius = 8
-	borderBg.StrokeColor = p.Border
-	borderBg.StrokeWidth = 1
-
-	boxed := container.NewStack(borderBg, container.NewPadded(vscroll))
-
-	return &LogConsole{
-		container: boxed,
-		borderBg:  borderBg,
-		entry:     entry,
-		vscroll:   vscroll,
-	}
-}
-
-// UpdateTheme refreshes the console border and background.
-func (lc *LogConsole) UpdateTheme() {
-	p := GetPalette()
-	lc.borderBg.FillColor = p.WellBg
-	lc.borderBg.StrokeColor = p.Border
-	lc.borderBg.Refresh()
-}
-
-// Container returns the Fyne CanvasObject for layout placement.
-func (lc *LogConsole) Container() fyne.CanvasObject {
-	return lc.container
 }

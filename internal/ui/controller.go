@@ -6,8 +6,6 @@ import (
 	"sync"
 	"time"
 
-	"fyne.io/fyne/v2"
-
 	"multiout/internal/audio"
 	"multiout/internal/config"
 	"multiout/internal/engine"
@@ -27,25 +25,21 @@ type Controller struct {
 	captureDevs  []audio.Device
 	selectedCap  audio.Device
 
-	cards       map[string]*DeviceCard
-	sourceCards map[string]*SourceCard
-
 	Logger *ExecutionLogger
 
 	OnStatusChange          func(status string, isErr bool)
 	OnSelectedCaptureChange func(dev audio.Device)
+	OnStatsUpdate           func(states []engine.OutputDeviceState)
 }
 
 // NewController initializes a UI controller with execution logging.
 func NewController(be audio.Backend, eng *engine.Engine, sinkMgr audio.VirtualSinkManager, cfg *config.Config) *Controller {
 	ctrl := &Controller{
-		backend:     be,
-		engine:      eng,
-		sinkMgr:     sinkMgr,
-		cfg:         cfg,
-		cards:       make(map[string]*DeviceCard),
-		sourceCards: make(map[string]*SourceCard),
-		Logger:      NewExecutionLogger(300),
+		backend: be,
+		engine:  eng,
+		sinkMgr: sinkMgr,
+		cfg:     cfg,
+		Logger:  NewExecutionLogger(300),
 	}
 	ctrl.Logger.Log("[System] Multiout controller initialized.")
 	return ctrl
@@ -80,14 +74,23 @@ func (c *Controller) RefreshDevices() error {
 	}
 	c.captureDevs = cDevs
 
-	// Default capture selection:
+	// Restore saved capture source or pick sensible default
 	if c.selectedCap.ID == "" && len(cDevs) > 0 {
-		// Prefer monitor of default sink, system audio, or first monitor/loopback
-		for _, d := range cDevs {
-			lower := strings.ToLower(d.Name)
-			if d.IsDefault || strings.Contains(lower, "system audio") || strings.Contains(lower, "monitor") {
-				c.selectedCap = d
-				break
+		if c.cfg.CaptureSource != "" {
+			for _, d := range cDevs {
+				if d.Name == c.cfg.CaptureSource {
+					c.selectedCap = d
+					break
+				}
+			}
+		}
+		if c.selectedCap.ID == "" {
+			for _, d := range cDevs {
+				lower := strings.ToLower(d.Name)
+				if d.IsDefault || strings.Contains(lower, "system audio") || strings.Contains(lower, "monitor") {
+					c.selectedCap = d
+					break
+				}
 			}
 		}
 		if c.selectedCap.ID == "" {
@@ -160,17 +163,12 @@ func (c *Controller) SelectedCapture() audio.Device {
 	return c.selectedCap
 }
 
-// SetSelectedCapture sets the active capture source and updates UI switches.
+// SetSelectedCapture sets the active capture source and persists it.
 func (c *Controller) SetSelectedCapture(dev audio.Device) {
 	c.mu.Lock()
 	c.selectedCap = dev
 	c.cfg.CaptureSource = dev.Name
 	_ = c.cfg.Save()
-
-	// Update all source cards so only this one is selected
-	for id, card := range c.sourceCards {
-		card.SetSelected(id == dev.ID)
-	}
 	notifyFn := c.OnSelectedCaptureChange
 	c.mu.Unlock()
 
@@ -180,18 +178,24 @@ func (c *Controller) SetSelectedCapture(dev audio.Device) {
 	}
 }
 
-// RegisterSourceCard tracks an input source card for radio single-selection.
-func (c *Controller) RegisterSourceCard(deviceID string, card *SourceCard) {
+// SetSelectedCaptureByID selects a capture device by its ID.
+func (c *Controller) SetSelectedCaptureByID(id string) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.sourceCards[deviceID] = card
-}
+	var found *audio.Device
+	for _, d := range c.captureDevs {
+		if d.ID == id {
+			dev := d
+			found = &dev
+			break
+		}
+	}
+	c.mu.Unlock()
 
-// ClearSourceCards clears registered source cards.
-func (c *Controller) ClearSourceCards() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.sourceCards = make(map[string]*SourceCard)
+	if found == nil {
+		return fmt.Errorf("capture device %q not found", id)
+	}
+	c.SetSelectedCapture(*found)
+	return nil
 }
 
 // IsRunning reports whether multi-output streaming is active.
@@ -201,20 +205,112 @@ func (c *Controller) IsRunning() bool {
 	return c.running
 }
 
-// UpdateDeviceConfig persists changes from UI cards.
+// GetDeviceConfig returns the saved configuration for a device name.
+func (c *Controller) GetDeviceConfig(name string) config.DeviceConfig {
+	return c.cfg.GetDeviceConfig(name)
+}
+
+// UpdateDeviceConfig persists changes for a device name.
 func (c *Controller) UpdateDeviceConfig(name string, dcfg config.DeviceConfig) {
 	c.cfg.SetDeviceConfig(name, dcfg)
 	_ = c.cfg.Save()
 }
 
-// ThemeMode returns the saved theme mode preference.
-func (c *Controller) ThemeMode() ThemeMode {
-	return ThemeMode(c.cfg.GetThemeMode())
+func (c *Controller) findPlaybackDevice(id string) (audio.Device, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, d := range c.playbackDevs {
+		if d.ID == id {
+			return d, true
+		}
+	}
+	return audio.Device{}, false
+}
+
+// SetOutputEnabled toggles an output device and persists its config.
+func (c *Controller) SetOutputEnabled(id string, enabled bool) error {
+	dev, ok := c.findPlaybackDevice(id)
+	if !ok {
+		return fmt.Errorf("playback device %q not found", id)
+	}
+	dcfg := c.cfg.GetDeviceConfig(dev.Name)
+	dcfg.Enabled = enabled
+	c.UpdateDeviceConfig(dev.Name, dcfg)
+
+	if c.IsRunning() {
+		if err := c.engine.SetOutputEnabled(dev.ID, enabled); err != nil {
+			return err
+		}
+		c.Logger.Log("[Output] %s -> enabled: %v", dev.Name, enabled)
+	}
+	return nil
+}
+
+// SetOutputVolumeDB sets an output device's volume in decibels (-60 to +12 dB) and persists it.
+func (c *Controller) SetOutputVolumeDB(id string, db float64) error {
+	dev, ok := c.findPlaybackDevice(id)
+	if !ok {
+		return fmt.Errorf("playback device %q not found", id)
+	}
+	gain := engine.DBToGain(db)
+	dcfg := c.cfg.GetDeviceConfig(dev.Name)
+	dcfg.Volume = gain
+	c.UpdateDeviceConfig(dev.Name, dcfg)
+
+	if c.IsRunning() {
+		return c.engine.SetOutputVolume(dev.ID, gain)
+	}
+	return nil
+}
+
+// SetOutputMuted sets an output device's mute state and persists it.
+func (c *Controller) SetOutputMuted(id string, muted bool) error {
+	dev, ok := c.findPlaybackDevice(id)
+	if !ok {
+		return fmt.Errorf("playback device %q not found", id)
+	}
+	dcfg := c.cfg.GetDeviceConfig(dev.Name)
+	dcfg.Muted = muted
+	c.UpdateDeviceConfig(dev.Name, dcfg)
+
+	if c.IsRunning() {
+		if err := c.engine.SetOutputMute(dev.ID, muted); err != nil {
+			return err
+		}
+		c.Logger.Log("[Output] %s -> muted: %v", dev.Name, muted)
+	}
+	return nil
+}
+
+// SetOutputDelay sets an output device's delay in milliseconds (0-300 ms) and persists it.
+func (c *Controller) SetOutputDelay(id string, delayMs int) error {
+	dev, ok := c.findPlaybackDevice(id)
+	if !ok {
+		return fmt.Errorf("playback device %q not found", id)
+	}
+	if delayMs < 0 {
+		delayMs = 0
+	} else if delayMs > 300 {
+		delayMs = 300
+	}
+	dcfg := c.cfg.GetDeviceConfig(dev.Name)
+	dcfg.DelayMs = delayMs
+	c.UpdateDeviceConfig(dev.Name, dcfg)
+
+	if c.IsRunning() {
+		return c.engine.SetOutputDelay(dev.ID, delayMs)
+	}
+	return nil
+}
+
+// ThemeMode returns the saved theme mode preference ("dark", "light", or "system").
+func (c *Controller) ThemeMode() string {
+	return c.cfg.GetThemeMode()
 }
 
 // SetThemeMode updates and persists the theme mode preference.
-func (c *Controller) SetThemeMode(mode ThemeMode) {
-	c.cfg.SetThemeMode(string(mode))
+func (c *Controller) SetThemeMode(mode string) {
+	c.cfg.SetThemeMode(mode)
 	_ = c.cfg.Save()
 }
 
@@ -232,6 +328,7 @@ func (c *Controller) Start() error {
 	} else {
 		c.Logger.Log("[Engine] Initializing audio loopback capture...")
 	}
+
 	// 1. Setup virtual sink (FR-7)
 	if err := c.sinkMgr.Setup(); err != nil {
 		c.Logger.Log("[Error] Virtual sink setup failed: %v", err)
@@ -291,10 +388,11 @@ func (c *Controller) Start() error {
 
 	c.running = true
 	c.stopPollCh = make(chan struct{})
+	stopCh := c.stopPollCh
 	c.mu.Unlock()
 
 	// Start ~20Hz status / meter polling loop
-	go c.pollStatsLoop(c.stopPollCh)
+	go c.pollStatsLoop(stopCh)
 
 	c.Logger.Log("[Engine] Multiout active. Streaming to %d enabled outputs.", activeCount)
 	if c.OnStatusChange != nil {
@@ -323,19 +421,11 @@ func (c *Controller) Stop() {
 	_ = c.cfg.Save()
 	c.Logger.Log("[System] Stopped. Audio routing restored to default.")
 
-	// Reset card meters
-	resetFn := func() {
-		for _, card := range c.cards {
-			card.UpdateStatus(0, 0, 0, false)
-		}
-		if c.OnStatusChange != nil {
-			c.OnStatusChange("Stopped", false)
-		}
+	if c.OnStatsUpdate != nil {
+		c.OnStatsUpdate(nil)
 	}
-	if fyne.CurrentApp() != nil {
-		fyne.Do(resetFn)
-	} else {
-		resetFn()
+	if c.OnStatusChange != nil {
+		c.OnStatusChange("Stopped", false)
 	}
 }
 
@@ -351,29 +441,20 @@ func (c *Controller) pollStatsLoop(stopCh <-chan struct{}) {
 			return
 		case <-ticker.C:
 			states := c.engine.Outputs()
-			fyne.Do(func() {
-				var totalUnderruns uint64
-				for _, s := range states {
-					if card, ok := c.cards[s.ID]; ok {
-						card.UpdateStatus(s.Peak, s.Underruns, s.Overruns, s.Enabled)
-					}
-					totalUnderruns += s.Underruns
-				}
-				if totalUnderruns > lastReportedUnderruns {
-					c.Logger.Log("[Warning] Underrun detected (%d total)", totalUnderruns)
-					lastReportedUnderruns = totalUnderruns
-				}
-				if totalUnderruns > 0 && c.OnStatusChange != nil {
+			if c.OnStatsUpdate != nil {
+				c.OnStatsUpdate(states)
+			}
+			var totalUnderruns uint64
+			for _, s := range states {
+				totalUnderruns += s.Underruns
+			}
+			if totalUnderruns > lastReportedUnderruns {
+				c.Logger.Log("[Warning] Underrun detected (%d total)", totalUnderruns)
+				lastReportedUnderruns = totalUnderruns
+				if c.OnStatusChange != nil {
 					c.OnStatusChange(fmt.Sprintf("Running (%d underruns detected)", totalUnderruns), false)
 				}
-			})
+			}
 		}
 	}
-}
-
-// RegisterCard associates an output device ID with its UI card.
-func (c *Controller) RegisterCard(deviceID string, card *DeviceCard) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cards[deviceID] = card
 }
